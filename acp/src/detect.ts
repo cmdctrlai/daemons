@@ -13,6 +13,10 @@ export interface KnownAgent {
   agentType: string;
   /** Set when another program installs a binary of the same name: the agent is started by full path. */
   shadowed?: boolean;
+  /** The command that signs in to the agent, for when it answers that it needs one. */
+  login?: string;
+  /** The error code it answers a missing sign-in with, when not ACP's -32000. */
+  signInCode?: number;
 }
 
 /** Fallback agent type for an agent not in KNOWN_AGENTS. */
@@ -35,6 +39,10 @@ export const KNOWN_AGENTS: KnownAgent[] = [
   { name: 'OpenHands', bin: 'openhands', command: 'openhands acp', agentType: 'openhands' },
   { name: 'Qoder CLI', bin: 'qodercli', command: 'qodercli --acp', agentType: 'qoder_cli' },
   { name: 'goose', bin: 'goose', command: 'goose acp', agentType: 'goose' },
+  { name: 'Devin', bin: 'devin', command: 'devin acp', agentType: 'devin', login: 'devin auth login' },
+  { name: 'Grok Build', bin: 'grok', command: 'grok agent stdio', agentType: 'grok_build', login: 'grok login' },
+  // fx refuses `initialize` itself until it has a model provider.
+  { name: 'fx', bin: 'fx', command: 'fx acp', agentType: 'fx', login: 'fx login', signInCode: -32600 },
   // The Antigravity IDE puts its own `agy` (a VS Code launcher) on PATH too.
   { name: 'Antigravity', bin: 'agy', command: 'agy acp', agentType: 'antigravity', shadowed: true },
 ];
@@ -113,13 +121,20 @@ export function resolveBin(
   return (pathEnv ?? '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, bin)).find(executable);
 }
 
+/** The known agent an executable starts, by its file name. */
+export function knownAgentFor(bin: string | undefined): KnownAgent | undefined {
+  if (!bin) return undefined;
+  const name = path.basename(bin);
+  return KNOWN_AGENTS.find((agent) => agent.bin === name);
+}
+
 /** The agent type for an agent command: the known agent it starts, else the generic one. */
 export function agentTypeFor(agentCommand: string): string {
   let bin: string;
   try {
-    bin = path.basename(parseCommandLine(agentCommand)[0]);
+    bin = parseCommandLine(agentCommand)[0];
   } catch {
     return GENERIC_AGENT_TYPE; // an unparseable command never matches a known agent
   }
-  return KNOWN_AGENTS.find((agent) => agent.bin === bin)?.agentType ?? GENERIC_AGENT_TYPE;
+  return knownAgentFor(bin)?.agentType ?? GENERIC_AGENT_TYPE;
 }

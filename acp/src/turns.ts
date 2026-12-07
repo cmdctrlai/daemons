@@ -594,6 +594,11 @@ export class Replay {
       const { content, messageId } = update as { content: ContentBlock; messageId?: string | null };
       if (content?.type !== 'text' || typeof content.text !== 'string') return;
       const role = kind === 'user_message_chunk' ? 'USER' : 'AGENT';
+      if (role === 'USER' && ONLY_REMINDERS.test(content.text)) {
+        // Ends the message before it, so agent text either side stays two messages.
+        if (!messageId || messageId !== this.open?.messageId) this.open = null;
+        return;
+      }
       // An agent's reply streams in chunks, so chunks without ids join the reply.
       // A user's message replays whole: Qwen Code sends each prompt as one chunk and
       // stores back-to-back prompts as separate messages, so without ids each
@@ -621,6 +626,10 @@ export class Replay {
     return createHash('sha1').update(`${this.sessionId}:${index}`).digest('hex').slice(0, 32);
   }
 }
+
+// Agents such as Kimi Code replay their own `<system-reminder>` blocks as user
+// chunks; a chunk with any other text is the user's and is kept verbatim.
+const ONLY_REMINDERS = /^(?:\s*<system-reminder>(?:(?!<\/system-reminder>)[\s\S])*<\/system-reminder>)+\s*$/;
 
 function choices(labels: string[]): Set<string> {
   return new Set(labels.map((l) => l.trim().toLowerCase()));

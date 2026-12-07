@@ -95,7 +95,9 @@ export class FakeAgentProcess extends EventEmitter {
       const result = await handler(message.params);
       this.write({ jsonrpc: '2.0', id: message.id, result: result ?? null });
     } catch (err) {
-      this.write({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: (err as Error).message } });
+      // A thrown { code, message } answers with that code; anything else with -32000.
+      const code = typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : -32000;
+      this.write({ jsonrpc: '2.0', id: message.id, error: { code, message: (err as Error).message } });
     }
   }
 

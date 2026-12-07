@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { registerDevice, displayVerification } from '@cmdctrl/daemon-sdk';
 import * as readline from 'readline/promises';
-import { AcpAgent } from '../agent';
+import { AcpAgent, SignInRequiredError } from '../agent';
 import { agentTypeFor, detectAgents, isEditorLauncher, KNOWN_AGENTS, pinShadowedBin, resolveBin, type KnownAgent } from '../detect';
 import { parseCommandLine } from '../command-line';
 import { BIN_NAME, DAEMON_VERSION, commandFor, configFor, readAcpConfig, type AcpConfig } from '../context';
@@ -163,6 +163,10 @@ async function probe(command: string, hint?: string): Promise<string> {
     console.log(`Found ${name}${init.agentInfo?.version ? ` ${init.agentInfo.version}` : ''}.`);
     return name;
   } catch (err) {
+    if (err instanceof SignInRequiredError) {
+      console.error(err.message);
+      process.exit(1);
+    }
     console.error(`"${command}" did not start as an ACP agent: ${(err as Error).message}`);
     console.error(hint ?? 'Check the command runs in this shell, and that it is the one that starts ACP mode.');
     process.exit(1);
