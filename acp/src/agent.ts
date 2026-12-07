@@ -7,7 +7,8 @@
 import { spawn as spawnProcess, type ChildProcess } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
-import { JsonRpcConnection, METHOD_NOT_FOUND } from './acp/connection';
+import { JsonRpcConnection, METHOD_NOT_FOUND, RpcRequestError } from './acp/connection';
+import { knownAgentFor } from './detect';
 import {
   PROTOCOL_VERSION,
   type AcpSessionInfo,
@@ -40,6 +41,96 @@ const STDERR_LINES = 20;
 const MAX_LIST_PAGES = 10;
 
 export const CLIENT_INFO = { name: 'cmdctrl-acp', title: 'Cmd+Ctrl' };
+
+/** ACP's auth_required error code. */
+export const AUTH_REQUIRED = -32000;
+/**
+ * -32000 is also JSON-RPC's generic server error, so the agent's own message (not
+ * its `data`, which can quote paths or tool output) has to say it is about signing in.
+ */
+const SIGN_IN_WORDING =
+  /\b(un)?authenticat\w*|\b(un)?authoriz\w*|\bauth\b|\blog(ged)? ?in\b|\bsign(ed)? ?in\b/i;
+
+/** Words that can surround sign-in wording without adding a reason of their own. */
+const FILLER = /\b(required|is|are|not|no|please|you|your|need|needs|to|must|first|the|a|an)\b/gi;
+
+/**
+ * True when a sign-in message says nothing beyond "sign in" – no reason of its own,
+ * such as a plan or subscription refusal, that would be lost by replacing it.
+ */
+function isBareSignIn(message: string, wording?: RegExp): boolean {
+  let rest = message.replace(new RegExp(SIGN_IN_WORDING.source, 'gi'), ' ');
+  if (wording) rest = rest.replace(new RegExp(wording.source, 'gi'), ' ');
+  return rest.replace(FILLER, ' ').replace(/[\p{P}\s]/gu, '') === '';
+}
+
+/** Words that can follow a sign-in command in prose without being part of it. */
+const NOT_A_PROVIDER = new Set(['to', 'first', 'again', 'then', 'and', 'or']);
+
+/**
+ * The sign-in command as the agent's own message names it: the known one, plus the
+ * provider word fx adds (`fx login codex`, `fx login google`). Undefined when absent.
+ */
+function namedLogin(message: string, login: string): string | undefined {
+  const escaped = login.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const found = message.match(new RegExp(`\\b${escaped}\\b(?: ([a-z][\\w-]*))?`));
+  if (!found) return undefined;
+  return found[1] && !NOT_A_PROVIDER.has(found[1]) ? `${login} ${found[1]}` : login;
+}
+
+/** An agent that needs signing in on its own machine before it can work. */
+export class SignInRequiredError extends Error {}
+
+/**
+ * The error to show for a failed request: an agent that wants a sign-in is told
+ * apart from other failures, because its own advice (`/login`, a browser) can't be
+ * followed from the app – the sign-in happens on the machine the agent runs on.
+ */
+export function userFacingError(err: unknown, bin: string): unknown {
+  if (!(err instanceof RpcRequestError)) return err;
+  const known = knownAgentFor(bin);
+  const { code, message } = err.error;
+  let login = known?.login;
+  if (code === AUTH_REQUIRED) {
+    if (!SIGN_IN_WORDING.test(message ?? '')) return err;
+  } else {
+    // An agent's own code for a missing sign-in also covers its other refusals, so
+    // only a message naming its sign-in command counts.
+    login = code === known?.signInCode && known.login ? namedLogin(message ?? '', known.login) : undefined;
+    if (!login) return err;
+  }
+  const name = known?.name ?? path.basename(bin);
+  const how = login ? `run \`${login}\` there` : `sign in to ${name} there`;
+  const own = agentText(message ?? '', err.error.data);
+  if (isBareSignIn(own)) {
+    return new SignInRequiredError(`${name} isn't signed in on this computer – ${how}, then try again.`);
+  }
+  // Only the agent knows whether its reason is a sign-out, so show it and add the hint.
+  if (login && own.includes(login)) return new SignInRequiredError(own);
+  // A trailing URL takes no full stop, so the hint starts on its own line.
+  const gap = /:\/\/\S+$/.test(own) ? '\n' : ' ';
+  return new SignInRequiredError(`${own}${gap}If you're signed out, ${how}.`);
+}
+
+/**
+ * The agent's message, less JSON-RPC's own "Internal error:" prefix, plus any reason it
+ * put in `data.details` or `data.message`, each ending in a full stop. Other data is left
+ * out: a bare string or other fields can be diagnostics, paths or tool output.
+ */
+/** Punctuation (any script) or a URL already ends the text; a full stop after either garbles it. */
+const ENDS_SENTENCE = /(\p{P}|\S+:\/\/\S+)$/u;
+
+function agentText(message: string, data: unknown): string {
+  const fields = data && typeof data === 'object'
+    ? [(data as { details?: unknown }).details, (data as { message?: unknown }).message]
+    : [];
+  const parts = [message.replace(/^\s*internal error:/i, '').trim()].filter(Boolean);
+  for (const field of fields) {
+    const reason = typeof field === 'string' ? field.trim() : '';
+    if (reason && !parts.some((part) => part.includes(reason))) parts.push(reason);
+  }
+  return parts.map((part) => (ENDS_SENTENCE.test(part) ? part : `${part}.`)).join(' ');
+}
 
 const defaultSpawn: Spawn = (argv) => spawnProcess(argv[0], argv.slice(1), {
   stdio: ['pipe', 'pipe', 'pipe'],
@@ -100,7 +191,7 @@ export class AcpAgent {
 
   async newSession(cwd: string): Promise<string> {
     await this.start();
-    const result = await this.conn!.request<{ sessionId: string }>('session/new', { cwd, mcpServers: [] });
+    const result = await this.request<{ sessionId: string }>('session/new', { cwd, mcpServers: [] });
     this.live.add(result.sessionId);
     return result.sessionId;
   }
@@ -129,12 +220,12 @@ export class AcpAgent {
     if (caps.loadSession && (onReplay || !canResume)) {
       this.replays.set(sessionId, onReplay ?? (() => undefined));
       try {
-        await this.conn!.request('session/load', { sessionId, cwd, mcpServers: [] });
+        await this.request('session/load', { sessionId, cwd, mcpServers: [] });
       } finally {
         this.replays.delete(sessionId);
       }
     } else if (canResume) {
-      await this.conn!.request('session/resume', { sessionId, cwd, mcpServers: [] });
+      await this.request('session/resume', { sessionId, cwd, mcpServers: [] });
     } else {
       throw new Error(`${this.name} can't reopen a session after it restarts, so this one can't continue. Start a new session.`);
     }
@@ -152,7 +243,7 @@ export class AcpAgent {
 
   async prompt(sessionId: string, prompt: ContentBlock[]): Promise<PromptResponse> {
     if (!this.isLive(sessionId)) throw new Error('The session is not open in the agent');
-    return this.conn!.request<PromptResponse>('session/prompt', { sessionId, prompt });
+    return this.request<PromptResponse>('session/prompt', { sessionId, prompt });
   }
 
   cancel(sessionId: string): void {
@@ -187,6 +278,10 @@ export class AcpAgent {
       if (!cursor) break;
     }
     return sessions;
+  }
+
+  private request<T>(method: string, params: object): Promise<T> {
+    return this.conn!.request<T>(method, params).catch((err) => { throw userFacingError(err, this.argv[0]); });
   }
 
   stop(): void {
@@ -257,7 +352,7 @@ export class AcpAgent {
           protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
           clientInfo: { ...CLIENT_INFO, version: this.version },
-        }),
+        }).catch((err) => { throw userFacingError(err, this.argv[0]); }),
         failed,
         timeout,
       ]);

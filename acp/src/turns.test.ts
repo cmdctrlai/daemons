@@ -571,6 +571,27 @@ describe('Replay and refresh', () => {
     expect([...entries].sort((a, b) => a.timestamp.localeCompare(b.timestamp))).toEqual(entries);
   });
 
+  const user = (text: string, messageId?: string): SessionUpdate =>
+    ({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text }, ...(messageId ? { messageId } : {}) }) as SessionUpdate;
+  const agent = (text: string): SessionUpdate => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+  const reminder = "<system-reminder>\nToday's date is 2026-12-01.\n</system-reminder>";
+  const reminderCases: { name: string; updates: SessionUpdate[]; shown: string[] }[] = [
+    // Kimi Code replays its injected date reminder as a user chunk of its own.
+    { name: 'drops a user chunk that is only a reminder', updates: [user('hi'), user(reminder), agent('Hello.')], shown: ['USER:hi', 'AGENT:Hello.'] },
+    { name: 'drops back-to-back reminders', updates: [user(`${reminder}\n\n${reminder}`), user('hi')], shown: ['USER:hi'] },
+    { name: 'keeps a prompt that follows a reminder verbatim', updates: [user(`${reminder}\n\nfix the build`)], shown: [`USER:${reminder}\n\nfix the build`] },
+    { name: 'keeps one message when its id spans a reminder chunk', updates: [user('fix', 'u1'), user(reminder, 'u1'), user(' the build', 'u1')], shown: ['USER:fix the build'] },
+    { name: 'drops a reminder chunk inside a message with an id', updates: [user(reminder, 'u1'), user('hi', 'u1')], shown: ['USER:hi'] },
+    { name: 'keeps a reminder the user wrote mid-message', updates: [user(`why does ${reminder} show up?`)], shown: [`USER:why does ${reminder} show up?`] },
+    { name: 'keeps an unclosed tag', updates: [user('<system-reminder> is a tag')], shown: ['USER:<system-reminder> is a tag'] },
+    { name: 'leaves agent text alone', updates: [agent(reminder)], shown: [`AGENT:${reminder}`] },
+  ];
+  it.each(reminderCases)('$name', ({ updates, shown }) => {
+    const r = new Replay('sess');
+    updates.forEach((u) => r.add(u));
+    expect(r.entries().map((e) => `${e.role}:${e.content}`)).toEqual(shown);
+  });
+
   it("takes the agent's replay as the history, and reads it back again on the next refresh", async () => {
     const s = setup();
     const at = new Date().toISOString();

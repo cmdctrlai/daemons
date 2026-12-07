@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { agentTypeFor, detectAgents, GENERIC_AGENT_TYPE, isEditorLauncher, KNOWN_AGENTS, pinShadowedBin, resolveBin } from './detect';
+import { agentTypeFor, detectAgents, knownAgentFor, GENERIC_AGENT_TYPE, isEditorLauncher, KNOWN_AGENTS, pinShadowedBin, resolveBin } from './detect';
 import { chooseAgent, isDifferentAgent } from './commands/register';
 
 const byBin = (bin: string) => KNOWN_AGENTS.find((a) => a.bin === bin)!;
@@ -114,6 +114,23 @@ describe('chooseAgent', () => {
   });
 });
 
+describe('knownAgentFor', () => {
+  const cases: Array<{ name: string; bin: string | undefined; want: string | undefined; login?: string }> = [
+    { name: 'bare bin', bin: 'devin', want: 'Devin', login: 'devin auth login' },
+    { name: 'full path', bin: '/home/me/.grok/bin/grok', want: 'Grok Build', login: 'grok login' },
+    { name: 'fx', bin: '/home/me/.local/bin/fx', want: 'fx', login: 'fx login' },
+    { name: 'known agent with no login command', bin: 'qwen', want: 'Qwen Code' },
+    { name: 'unknown', bin: 'my-agent', want: undefined },
+    { name: 'undefined', bin: undefined, want: undefined },
+    { name: 'empty', bin: '', want: undefined },
+  ];
+  it.each(cases)('$name', ({ bin, want, login }) => {
+    const found = knownAgentFor(bin);
+    expect(found?.name).toBe(want);
+    expect(found?.login).toBe(login);
+  });
+});
+
 describe('agentTypeFor', () => {
   const cases: Array<{ name: string; command: string; want: string }> = [
     { name: 'known command', command: 'qwen --acp', want: 'qwen_code' },
@@ -125,6 +142,9 @@ describe('agentTypeFor', () => {
     { name: 'empty', command: '', want: GENERIC_AGENT_TYPE },
     { name: 'unterminated quote', command: '"qwen --acp', want: GENERIC_AGENT_TYPE },
     { name: 'Antigravity CLI by full path', command: '/Users/me/.local/bin/agy acp', want: 'antigravity' },
+    { name: 'Devin', command: 'devin acp', want: 'devin' },
+    { name: 'Grok Build by full path', command: '/home/me/.grok/bin/grok agent stdio', want: 'grok_build' },
+    { name: 'fx with flags', command: 'fx acp --permission-mode ask', want: 'fx' },
   ];
   it.each(cases)('$name', ({ command, want }) => {
     expect(agentTypeFor(command)).toBe(want);
