@@ -1,4 +1,5 @@
-import { AcpAgent, type AgentListener } from './agent';
+import { AcpAgent, AUTH_REQUIRED, SignInRequiredError, userFacingError, type AgentListener } from './agent';
+import { RpcRequestError } from './acp/connection';
 import { FakeAgentProcess, INIT_OK, flush, type Handler } from './testing/fake-agent';
 
 function listener(overrides: Partial<AgentListener> = {}): AgentListener & { updates: any[]; exits: Error[]; withdrawn: unknown[] } {
@@ -15,9 +16,9 @@ function listener(overrides: Partial<AgentListener> = {}): AgentListener & { upd
   };
 }
 
-function agentWith(handlers: Record<string, Handler>, l = listener()) {
+function agentWith(handlers: Record<string, Handler>, l = listener(), argv = ['fake-acp', '--acp']) {
   const procs: FakeAgentProcess[] = [];
-  const agent = new AcpAgent(['fake-acp', '--acp'], l, '0.0.0-test', () => undefined, () => {
+  const agent = new AcpAgent(argv, l, '0.0.0-test', () => undefined, () => {
     const p = new FakeAgentProcess(handlers);
     procs.push(p);
     return p.asChild();
@@ -29,7 +30,8 @@ describe('AcpAgent.start', () => {
   const cases: Array<{ name: string; init: Handler; error?: RegExp }> = [
     { name: 'completes the handshake', init: INIT_OK({ loadSession: true }) },
     { name: 'refuses another protocol version', init: () => ({ protocolVersion: 2 }), error: /speaks ACP version 2/ },
-    { name: 'surfaces a failed initialize', init: () => { throw new Error('needs login'); }, error: /needs login/ },
+    { name: 'surfaces a failed initialize', init: () => { throw new Error('bad config file'); }, error: /bad config file/ },
+    { name: 'a refused handshake that wants a sign-in says so', init: () => { throw new Error('needs login'); }, error: /fake-acp isn't signed in on this computer/ },
   ];
   it.each(cases)('$name', async ({ init, error }) => {
     const { agent, procs } = agentWith({ initialize: init });
@@ -236,5 +238,69 @@ describe('AcpAgent exit', () => {
     await flush();
     await agent.newSession('/w');
     expect(procs).toHaveLength(2);
+  });
+});
+
+describe('userFacingError', () => {
+  // fx 0.0.18's answer to `initialize` with no provider signed in.
+  const FX_NO_PROVIDER = 'fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.';
+  const rpc = (code: number, message: string, data?: unknown) => new RpcRequestError('session/new', { code, message, data });
+  // Kimi Code's answer to a prompt from an account signed in with no plan.
+  const KIMI_NO_PLAN = 'Authentication required: Your current subscription does not have access to this feature. Upgrade your plan to continue.';
+  const cases: Array<{ name: string; err: unknown; bin: string; want: string }> = [
+    {
+      name: 'Grok Build wants a sign-in',
+      err: rpc(AUTH_REQUIRED, 'Authentication required', 'no auth method id provided'),
+      bin: '/home/me/.grok/bin/grok',
+      want: "Grok Build isn't signed in on this computer – run `grok login` there, then try again.",
+    },
+    {
+      name: 'Devin wants a sign-in',
+      err: rpc(AUTH_REQUIRED, 'Please log in to use Devin. Use `/login` to authenticate again.'),
+      bin: 'devin',
+      want: "Please log in to use Devin. Use `/login` to authenticate again. If you're signed out, run `devin auth login` there.",
+    },
+    {
+      name: 'an unknown agent is named by its executable',
+      err: rpc(AUTH_REQUIRED, 'Sign in required'),
+      bin: '/opt/my-agent',
+      want: "my-agent isn't signed in on this computer – sign in to my-agent there, then try again.",
+    },
+    {
+      name: 'fx refuses initialize until it has a model provider',
+      err: rpc(-32600, FX_NO_PROVIDER),
+      bin: '/home/me/.local/bin/fx',
+      want: FX_NO_PROVIDER,
+    },
+    { name: "fx's -32600 about something else is left alone", err: rpc(-32600, 'Not initialized. Call initialize first.'), bin: 'fx', want: 'Not initialized. Call initialize first.' },
+    { name: "-32600 is only a sign-in for the agent that uses it", err: rpc(-32600, FX_NO_PROVIDER), bin: 'devin', want: FX_NO_PROVIDER },
+    { name: "Kimi with no plan shows its own message, then the hint", err: rpc(AUTH_REQUIRED, KIMI_NO_PLAN), bin: 'kimi', want: `${KIMI_NO_PLAN} If you're signed out, sign in to Kimi CLI there.` },
+    { name: 'an unauthorized reason is kept', err: rpc(AUTH_REQUIRED, 'Unauthorized: upgrade your plan to use this model'), bin: 'devin', want: "Unauthorized: upgrade your plan to use this model. If you're signed out, run `devin auth login` there." },
+    { name: 'a not-authorized reason is kept', err: rpc(AUTH_REQUIRED, 'Not authorized: billing is not set up for this account'), bin: 'grok', want: "Not authorized: billing is not set up for this account. If you're signed out, run `grok login` there." },
+    { name: 'Kimi asking only to log in gets the hint alone', err: rpc(AUTH_REQUIRED, 'Authentication required: please log in'), bin: 'kimi', want: "Kimi CLI isn't signed in on this computer – sign in to Kimi CLI there, then try again." },
+    { name: 'a sign-in URL is kept', err: rpc(AUTH_REQUIRED, 'Log in at https://example.com'), bin: 'devin', want: "Log in at https://example.com\nIf you're signed out, run `devin auth login` there." },
+    { name: '-32000 about something else is left alone', err: rpc(AUTH_REQUIRED, 'Rate limited'), bin: 'devin', want: 'Rate limited' },
+    { name: 'another code is left alone', err: rpc(-32603, 'Internal error', { details: 'bad auth header' }), bin: 'qwen', want: 'Internal error: bad auth header' },
+    { name: 'a plain Error is left alone', err: new Error('Authentication required'), bin: 'grok', want: 'Authentication required' },
+  ];
+  it.each(cases)('$name', ({ err, bin, want }) => {
+    expect((userFacingError(err, bin) as Error).message).toBe(want);
+  });
+
+  it('reaches the caller of newSession', async () => {
+    const { agent } = agentWith({
+      initialize: INIT_OK(),
+      'session/new': () => { throw new Error('Authentication required'); },
+    });
+    await expect(agent.newSession('/tmp')).rejects.toThrow("fake-acp isn't signed in on this computer");
+  });
+
+  it('reaches the caller of start when the handshake is refused', async () => {
+    const { agent } = agentWith({
+      initialize: () => { throw Object.assign(new Error(FX_NO_PROVIDER), { code: -32600 }); },
+    }, listener(), ['fx', 'acp']);
+    const started = agent.start();
+    await expect(started).rejects.toThrow(SignInRequiredError);
+    await expect(started).rejects.toThrow(FX_NO_PROVIDER);
   });
 });
