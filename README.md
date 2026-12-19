@@ -20,6 +20,8 @@ Each daemon is a lightweight background process that connects your AI agent to C
 | `@cmdctrl/pi` | Pi | `npm install -g @cmdctrl/pi` |
 | `@cmdctrl/omp` | oh-my-pi | `npm install -g @cmdctrl/omp` |
 | `@cmdctrl/openclaw` | OpenClaw | `npm install -g @cmdctrl/openclaw` |
+| `@cmdctrl/perplexity` | Perplexity (local or Perplexity Cloud) | `npm install -g @cmdctrl/perplexity` |
+| `@cmdctrl/acp` | Any Agent Client Protocol agent | `npm install -g @cmdctrl/acp` |
 
 ## Quick start
 
