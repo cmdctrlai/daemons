@@ -1,6 +1,6 @@
 {
   "name": "@cmdctrl/cursor-ide",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "CmdCtrl daemon for Cursor IDE - connects Cursor sessions to the CmdCtrl orchestration server",
   "main": "./dist/index.js",
   "bin": {
@@ -10,6 +10,7 @@
     "build": "tsc",
     "dev": "ts-node src/index.ts",
     "start": "node dist/index.js",
+    "test": "node --test --require ts-node/register 'src/**/*.test.ts'",
     "lint": "eslint src --ext .ts",
     "clean": "rm -rf dist",
     "prepublishOnly": "node -e \"const p=require(\\\"./package.json\\\"); const bad=Object.entries(p.dependencies||{}).filter(([,v])=>v.startsWith(\\\"file:\\\")); if(bad.length){console.error(\\\"ERROR: file: dependencies are not allowed in published packages:\\\",bad.map(([k,v])=>k+\\\"=\\\"+v).join(\\\", \\\")); process.exit(1)}\""
@@ -24,19 +25,17 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@cmdctrl/daemon-sdk": "^1.6.5",
-    "better-sqlite3": "^11.7.0",
+    "@cmdctrl/daemon-sdk": "^1.7.1",
     "commander": "^12.1.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.10.2",
     "@types/ws": "^8.5.13",
     "ts-node": "^10.9.2",
     "typescript": "^5.7.2"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
   }
 }
