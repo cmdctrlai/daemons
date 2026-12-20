@@ -1,7 +1,7 @@
-import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CURSOR_GLOBAL_STORAGE, CURSOR_WORKSPACE_STORAGE } from '../config/config';
+import { DatabaseSync } from './sqlite';
 
 export interface ComposerInfo {
   composerId: string;
@@ -43,12 +43,17 @@ export interface MessageEntry {
   timestamp: string;
 }
 
+/** Cursor stores values as TEXT or BLOB; node:sqlite returns BLOBs as Uint8Array. */
+function decodeValue(value: string | Uint8Array): string {
+  return typeof value === 'string' ? value : Buffer.from(value).toString('utf-8');
+}
+
 /**
  * Cursor SQLite Database Reader
  * Reads conversation data from Cursor's local storage
  */
 export class CursorDB {
-  private globalDb: Database.Database | null = null;
+  private globalDb: DatabaseSync | null = null;
   private lastOpenAttempt = 0;
   private lastRefresh = 0;
   private readonly RETRY_INTERVAL = 5000; // 5 seconds between retries
@@ -65,7 +70,7 @@ export class CursorDB {
    * Open the global storage database (read-only)
    * Periodically refreshes the connection to see WAL updates from Cursor
    */
-  private openGlobalDb(): Database.Database | null {
+  private openGlobalDb(): DatabaseSync | null {
     const now = Date.now();
 
     // If we have a connection but it's stale, refresh it to see WAL updates
@@ -91,13 +96,11 @@ export class CursorDB {
     }
 
     try {
-      this.globalDb = new Database(CURSOR_GLOBAL_STORAGE, {
-        readonly: true,
-        fileMustExist: true,
-      });
+      // Cursor writes while we read; the timeout waits out a briefly held lock.
+      this.globalDb = new DatabaseSync(CURSOR_GLOBAL_STORAGE, { readOnly: true, timeout: 5000 });
       // Force WAL checkpoint to see latest changes
       try {
-        this.globalDb.pragma('wal_checkpoint(PASSIVE)');
+        this.globalDb.exec('PRAGMA wal_checkpoint(PASSIVE)');
       } catch {
         // Checkpoint may fail on readonly, that's ok
       }
@@ -187,14 +190,12 @@ export class CursorDB {
         SELECT key, value FROM cursorDiskKV
         WHERE key LIKE 'composerData:%'
       `);
-      const rows = stmt.all() as Array<{ key: string; value: string | Buffer }>;
+      const rows = stmt.all() as Array<{ key: string; value: string | Uint8Array }>;
 
       const allComposers: ComposerInfo[] = [];
       for (const row of rows) {
         try {
-          const valueStr = typeof row.value === 'string'
-            ? row.value
-            : row.value.toString('utf-8');
+          const valueStr = decodeValue(row.value);
           const data = JSON.parse(valueStr);
 
           // Each composerData:* key contains ONE composer directly
@@ -243,13 +244,11 @@ export class CursorDB {
         SELECT value FROM cursorDiskKV
         WHERE key = ?
       `);
-      const row = stmt.get(`composerData:${composerId}`) as { value: string | Buffer } | undefined;
+      const row = stmt.get(`composerData:${composerId}`) as { value: string | Uint8Array } | undefined;
 
       if (!row) return null;
 
-      const valueStr = typeof row.value === 'string'
-        ? row.value
-        : row.value.toString('utf-8');
+      const valueStr = decodeValue(row.value);
       return JSON.parse(valueStr) as ComposerData;
     } catch (err) {
       console.error('[CursorDB] Error getting composer data:', err);
@@ -270,14 +269,12 @@ export class CursorDB {
         WHERE key LIKE ?
       `);
       const pattern = `bubbleId:${composerId}:%`;
-      const rows = stmt.all(pattern) as Array<{ key: string; value: string | Buffer }>;
+      const rows = stmt.all(pattern) as Array<{ key: string; value: string | Uint8Array }>;
 
       const bubbles: BubbleData[] = [];
       for (const row of rows) {
         try {
-          const valueStr = typeof row.value === 'string'
-            ? row.value
-            : row.value.toString('utf-8');
+          const valueStr = decodeValue(row.value);
           const bubble = JSON.parse(valueStr) as BubbleData;
           bubbles.push(bubble);
         } catch {
@@ -311,13 +308,11 @@ export class CursorDB {
         LIMIT 1
       `);
       const pattern = `bubbleId:${composerId}:%`;
-      const row = stmt.get(pattern) as { key: string; value: string | Buffer | null } | undefined;
+      const row = stmt.get(pattern) as { key: string; value: string | Uint8Array | null } | undefined;
 
       if (!row || !row.value) return null;
 
-      const valueStr = typeof row.value === 'string'
-        ? row.value
-        : row.value.toString('utf-8');
+      const valueStr = decodeValue(row.value);
       return JSON.parse(valueStr) as BubbleData;
     } catch (err) {
       console.error('[CursorDB] Error getting latest bubble:', err);
